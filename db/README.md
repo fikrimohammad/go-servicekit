@@ -20,7 +20,8 @@ per executed statement, for **MySQL and PostgreSQL**.
 - **Small consistent surface** — `Queryer`, `Execer`, `DB`, and `Tx`
   interfaces describe the contracts; implementations are unexported.
 - **Transactions** — `Begin(ctx)` returns a `Tx` with the same query methods
-  plus `Commit` / `Rollback`.
+  plus `Commit` / `Rollback`. `RunInTx` runs a callback in a transaction and
+  retries it on a serialization failure (SQLSTATE 40001).
 - **Telemetry** — every executed statement records a client span named after
   its operation (for example `SELECT`) and a `db.client.operation.duration`
   histogram sample with OTel DB attributes.
@@ -158,6 +159,23 @@ if _, err := tx.NamedExecContext(ctx, "UPDATE accounts SET balance = balance + :
     return err
 }
 if err := tx.Commit(); err != nil { /* handle */ }
+```
+
+`RunInTx` begins, commits, and rolls back for you. When the callback or the
+commit fails with a serialization failure (PostgreSQL `40001`, MySQL deadlock
+`1213`), it retries the callback in a new transaction with jittered backoff, up
+to 5 attempts. The callback may run more than once, so keep side effects out of
+it:
+
+```go
+err := db.RunInTx(ctx, pool, func(ctx context.Context, tx db.Tx) error {
+    // PostgreSQL: optional, raise the isolation level for this transaction.
+    if _, err := tx.NamedExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", nil); err != nil {
+        return err
+    }
+    _, err := tx.NamedExecContext(ctx, "UPDATE accounts SET balance = balance - :amt WHERE id = :id", args)
+    return err
+})
 ```
 
 ### 5. (Optional) Inject telemetry clients

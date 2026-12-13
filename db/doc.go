@@ -32,7 +32,8 @@
 // [Connect] applies [Config.SetDefaults] and [Config.Validate], opens the pool,
 // applies the pool settings, and pings it. [DB.Close] releases the pool. A
 // transaction from [DB.Begin] must be committed or rolled back; deferring
-// [Tx.Rollback] is safe after a successful Commit.
+// [Tx.Rollback] is safe after a successful Commit. [RunInTx] does this for a
+// callback and retries it on a serialization failure.
 //
 // # Common mistakes
 //
