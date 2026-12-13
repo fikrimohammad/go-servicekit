@@ -35,6 +35,13 @@
 // standalone, sentinel, and cluster modes; [WithMetrics] and [WithTracer]
 // override the global OTel providers.
 //
+// # Distributed lock
+//
+// [Acquire] takes a lock with a TTL and returns a [Lock] whose
+// [Lock.Release] deletes it only while this holder still owns it. A held lock
+// reports [ErrLockHeld]; a lock that expired before Release reports
+// [ErrLockNotHeld].
+//
 // # Common mistakes
 //
 //   - Forgetting Close, or treating goredis.Nil as an error.

@@ -200,7 +200,22 @@ _, err = cli.TxPipelined(ctx, func(pipe goredis.Pipeliner) error {
 > `goredis.Pipeliner` instances are not safe for concurrent use across multiple goroutines.
 > Always use local, short-lived pipelines or `cli.Pipelined(...)` / `cli.TxPipelined(...)`.
 
-### 4. (Optional) Inject telemetry & pool monitoring
+### 4. Distributed lock
+
+```go
+lock, err := redis.Acquire(ctx, cli, "lock:report:daily", 30*time.Second)
+if errors.Is(err, redis.ErrLockHeld) { /* another holder owns it */ }
+if err != nil { /* handle */ }
+// ... guarded work ...
+if err := lock.Release(ctx); errors.Is(err, redis.ErrLockNotHeld) { /* TTL expired first */ }
+```
+
+`Acquire` stores a random token with `SET NX PX`; `Release` compares and
+deletes it in one Lua script, returning `redis.ErrLockNotHeld` when the TTL
+expired first. A single Redis primary is the source of truth, so a failover
+can lose a lock; this is not Redlock.
+
+### 5. (Optional) Inject telemetry & pool monitoring
 
 ```go
 cli, err := redis.New(
@@ -311,4 +326,5 @@ with gomock: `mockgen -destination mock_redis.go github.com/redis/go-redis/v9 Un
 | `Mode` | Connection mode: `ModeStandalone`, `ModeSentinel`, `ModeCluster` |
 | `Config` | Connection, topology, TLS, and pool settings; `SetDefaults()`, `Validate()` |
 | `New(ctx, cfg, opts...)` | Build, instrument, and ping a client (standalone, sentinel, or cluster). Returns `redis.UniversalClient`, go-redis's full command interface. The ping is bounded by `ctx` and `ConnectTimeout`. |
+| `Acquire(ctx, client, key, ttl)` / `Lock.Release(ctx)` | Distributed lock with a TTL; release only by the owning holder. Errors: `ErrLockHeld`, `ErrLockNotHeld` |
 | `WithMetrics` / `WithTracer` / `WithPoolMetrics` | Telemetry injection and pool monitoring options |

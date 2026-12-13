@@ -72,3 +72,38 @@ func ExampleNew_pipelined() {
 	}
 	log.Println("views:", views.Val())
 }
+
+// ExampleAcquire runs a job on one worker at a time. The lock expires after
+// its TTL if the worker dies, and Release only deletes it while this worker
+// still owns it.
+func ExampleAcquire() {
+	ctx := context.Background()
+	client, err := redis.New(ctx, redis.Config{Addrs: []string{"localhost:6379"}})
+	if err != nil {
+		log.Println(err)
+		return
+	}
+	defer func() {
+		if err := client.Close(); err != nil {
+			log.Println(err)
+		}
+	}()
+
+	lock, err := redis.Acquire(ctx, client, "lock:report:daily", 30*time.Second)
+	switch {
+	case errors.Is(err, redis.ErrLockHeld):
+		log.Println("another worker is running the report")
+		return
+	case err != nil:
+		log.Println(err)
+		return
+	}
+
+	// ... run the report ...
+
+	if err := lock.Release(ctx); errors.Is(err, redis.ErrLockNotHeld) {
+		log.Println("lock expired before the report finished")
+	} else if err != nil {
+		log.Println(err)
+	}
+}
