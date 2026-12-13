@@ -1014,3 +1014,101 @@ func TestINExpansionErrors(t *testing.T) {
 		t.Fatalf("metrics = %d/%d, want 0/0", nc, nh)
 	}
 }
+
+func TestRunInTx(t *testing.T) {
+	serialization := &pgconn.PgError{Code: "40001", Message: "could not serialize access"}
+	duplicate := &pgconn.PgError{Code: "23505", Message: "duplicate key"}
+
+	// step is one transaction run: fnErr is what fn returns, commitErr what
+	// Commit returns when fn succeeds.
+	type step struct {
+		fnErr     error
+		commitErr error
+	}
+	tests := []struct {
+		name     string
+		attempts int
+		steps    []step
+		wantErr  error
+	}{
+		{name: "commits first try", attempts: 3, steps: []step{{}}},
+		{name: "retries fn failure", attempts: 3, steps: []step{{fnErr: serialization}, {}}},
+		{name: "retries commit failure", attempts: 3, steps: []step{{commitErr: serialization}, {}}},
+		{
+			name:     "gives up after attempts",
+			attempts: 2,
+			steps:    []step{{fnErr: serialization}, {fnErr: serialization}},
+			wantErr:  serialization,
+		},
+		{name: "attempts below one run once", attempts: 0, steps: []step{{fnErr: serialization}}, wantErr: serialization},
+		{name: "other error not retried", attempts: 3, steps: []step{{fnErr: duplicate}}, wantErr: duplicate},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setupTest(t)
+			for _, s := range tc.steps {
+				h.mock.ExpectBegin()
+				switch {
+				case s.fnErr != nil:
+					h.mock.ExpectRollback()
+				case s.commitErr != nil:
+					h.mock.ExpectCommit().WillReturnError(s.commitErr)
+				default:
+					h.mock.ExpectCommit()
+				}
+			}
+
+			calls := 0
+			err := RunInTx(context.Background(), h.db, tc.attempts, func(_ context.Context, tx Tx) error {
+				if tx == nil {
+					return errors.New("nil tx")
+				}
+				calls++
+				return tc.steps[calls-1].fnErr
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("err = %v, want %v", err, tc.wantErr)
+			}
+			if calls != len(tc.steps) {
+				t.Errorf("fn calls = %d, want %d", calls, len(tc.steps))
+			}
+			if err := h.mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("expectations: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunInTx_PanicRollsBack(t *testing.T) {
+	h := setupTest(t)
+	h.mock.ExpectBegin()
+	h.mock.ExpectRollback()
+
+	defer func() {
+		if recover() == nil {
+			t.Error("panic was not propagated")
+		}
+		if err := h.mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("expectations: %v", err)
+		}
+	}()
+	_ = RunInTx(context.Background(), h.db, 3, func(context.Context, Tx) error { panic("boom") })
+}
+
+func TestRunInTx_CanceledContextStopsRetries(t *testing.T) {
+	h := setupTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.mock.ExpectBegin()
+	h.mock.ExpectRollback()
+
+	err := RunInTx(ctx, h.db, 3, func(context.Context, Tx) error {
+		cancel()
+		return &pgconn.PgError{Code: "40001"}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if err := h.mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("expectations: %v", err)
+	}
+}

@@ -379,3 +379,41 @@ func operationName(op, query string) string {
 	}
 	return strings.ToUpper(op)
 }
+
+// RunInTx runs fn inside a transaction opened with [DB.Begin] and commits it
+// when fn returns nil. If fn returns an error or panics, the transaction is
+// rolled back and the error (or panic) is propagated. When Begin, fn, or Commit
+// fails with a serialization failure (PostgreSQL SQLSTATE 40001, or MySQL error
+// 1213, whose SQLSTATE is 40001), the whole transaction is retried in a fresh
+// transaction, up to attempts runs in total; attempts below 1 mean 1. fn may
+// therefore run more than once and must not have side effects outside tx.
+//
+// The last error is returned unwrapped, so callers can inspect the driver
+// error. A done ctx stops further retries, because Begin then fails with the
+// context error. Serialization failures occur only under REPEATABLE READ or
+// SERIALIZABLE isolation; set it on the server or as fn's first statement.
+func RunInTx(ctx context.Context, d DB, attempts int, fn func(ctx context.Context, tx Tx) error) error {
+	var err error
+	// ponytail: immediate retry with no backoff; add jittered backoff if
+	// hot-row contention keeps exhausting attempts.
+	for range max(attempts, 1) {
+		if err = runTx(ctx, d, fn); !isSerializationFailure(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// runTx runs fn in one transaction, committing on success. The deferred
+// Rollback undoes the work on error or panic, and is a no-op after Commit.
+func runTx(ctx context.Context, d DB, fn func(ctx context.Context, tx Tx) error) error {
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

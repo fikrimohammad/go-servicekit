@@ -202,3 +202,26 @@ func TestErrorInfo(t *testing.T) {
 		})
 	}
 }
+
+func TestIsSerializationFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "postgres 40001", err: &pgconn.PgError{Code: "40001"}, want: true},
+		{name: "wrapped postgres 40001", err: fmt.Errorf("commit: %w", &pgconn.PgError{Code: "40001"}), want: true},
+		{name: "postgres unique violation", err: &pgconn.PgError{Code: "23505"}, want: false},
+		{name: "mysql 1213", err: &mysql.MySQLError{Number: 1213}, want: true},
+		{name: "mysql duplicate", err: &mysql.MySQLError{Number: 1062}, want: false},
+		{name: "other", err: errors.New("40001"), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isSerializationFailure(tc.err); got != tc.want {
+				t.Errorf("isSerializationFailure(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}

@@ -92,3 +92,35 @@ func ExampleDB_Begin() {
 		log.Println(err)
 	}
 }
+
+// ExampleRunInTx moves credits between two accounts under SERIALIZABLE
+// isolation, retrying the whole transaction up to three times when PostgreSQL
+// reports a serialization failure.
+func ExampleRunInTx() {
+	conn, err := db.Connect(context.Background(), db.Config{Driver: "pgx", DSN: "postgres://app:secret@localhost:5432/report_db"})
+	if err != nil {
+		log.Println(err)
+		return
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			log.Println(err)
+		}
+	}()
+
+	err = db.RunInTx(context.Background(), conn, 3, func(ctx context.Context, tx db.Tx) error {
+		if _, err := tx.NamedExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", nil); err != nil {
+			return err
+		}
+		const debit = "UPDATE accounts SET balance = balance - :amount WHERE id = :id"
+		if _, err := tx.NamedExecContext(ctx, debit, map[string]any{"id": 1, "amount": 100}); err != nil {
+			return err
+		}
+		const credit = "UPDATE accounts SET balance = balance + :amount WHERE id = :id"
+		_, err := tx.NamedExecContext(ctx, credit, map[string]any{"id": 2, "amount": 100})
+		return err
+	})
+	if err != nil {
+		log.Println(err)
+	}
+}

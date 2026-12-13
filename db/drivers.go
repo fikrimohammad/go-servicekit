@@ -270,3 +270,16 @@ func errorInfo(err error) (code, errType string) {
 	}
 	return "", "_OTHER"
 }
+
+// isSerializationFailure reports whether err is a transaction serialization
+// failure that succeeds on retry: PostgreSQL SQLSTATE 40001, or MySQL error
+// 1213 (ER_LOCK_DEADLOCK, SQLSTATE 40001).
+func isSerializationFailure(err error) bool {
+	if me, ok := errors.AsType[*mysql.MySQLError](err); ok {
+		return me.Number == 1213
+	}
+	if pe, ok := errors.AsType[*pgconn.PgError](err); ok {
+		return pe.Code == "40001"
+	}
+	return false
+}
