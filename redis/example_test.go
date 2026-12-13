@@ -72,3 +72,37 @@ func ExampleNew_pipelined() {
 	}
 	log.Println("views:", views.Val())
 }
+
+// ExampleObtain runs a job under a distributed lock so only one instance runs
+// it at a time. Release removes the lock only if this holder still owns it.
+func ExampleObtain() {
+	ctx := context.Background()
+	client, err := redis.New(ctx, redis.Config{Addrs: []string{"localhost:6379"}})
+	if err != nil {
+		log.Println(err)
+		return
+	}
+	defer func() {
+		if err := client.Close(); err != nil {
+			log.Println(err)
+		}
+	}()
+
+	lock, err := redis.Obtain(ctx, client, "lock:report-job", 30*time.Second)
+	switch {
+	case errors.Is(err, redis.ErrNotObtained):
+		log.Println("another instance is running the job")
+		return
+	case err != nil:
+		log.Println(err)
+		return
+	}
+
+	// ... run the job, finishing well within the TTL ...
+
+	if err := lock.Release(ctx); errors.Is(err, redis.ErrLockNotHeld) {
+		log.Println("lock expired before the job finished")
+	} else if err != nil {
+		log.Println(err)
+	}
+}

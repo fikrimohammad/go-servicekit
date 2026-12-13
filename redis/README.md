@@ -25,6 +25,8 @@ executed command.
 - **Full command set** — `New` returns go-redis's `redis.UniversalClient`, so every
   go-redis command is available and instrumented; no SDK change is needed for a new
   command.
+- **Distributed lock** — `Obtain` acquires a key with a TTL; `Lock.Release`
+  removes it only if this holder still owns it.
 - **Injectable telemetry** — `WithMetrics` / `WithTracer` override the
   package-level observability defaults.
 
@@ -200,7 +202,25 @@ _, err = cli.TxPipelined(ctx, func(pipe goredis.Pipeliner) error {
 > `goredis.Pipeliner` instances are not safe for concurrent use across multiple goroutines.
 > Always use local, short-lived pipelines or `cli.Pipelined(...)` / `cli.TxPipelined(...)`.
 
-### 4. (Optional) Inject telemetry & pool monitoring
+### 4. Distributed lock
+
+```go
+lock, err := redis.Obtain(ctx, cli, "lock:report-job", 30*time.Second)
+if errors.Is(err, redis.ErrNotObtained) {
+    return nil // another holder owns it
+}
+if err != nil {
+    return err
+}
+// ... critical section, finished well within the TTL ...
+err = lock.Release(ctx) // ErrLockNotHeld if it expired or was taken over
+```
+
+`Obtain` tries once (`SET NX` with a random token and the TTL). `Release` deletes
+the key only if it still holds this holder's token. It is a single-instance lock,
+not Redlock, and it does not auto-renew.
+
+### 5. (Optional) Inject telemetry & pool monitoring
 
 ```go
 cli, err := redis.New(
@@ -312,3 +332,5 @@ with gomock: `mockgen -destination mock_redis.go github.com/redis/go-redis/v9 Un
 | `Config` | Connection, topology, TLS, and pool settings; `SetDefaults()`, `Validate()` |
 | `New(ctx, cfg, opts...)` | Build, instrument, and ping a client (standalone, sentinel, or cluster). Returns `redis.UniversalClient`, go-redis's full command interface. The ping is bounded by `ctx` and `ConnectTimeout`. |
 | `WithMetrics` / `WithTracer` / `WithPoolMetrics` | Telemetry injection and pool monitoring options |
+| `Obtain(ctx, client, key, ttl)` / `Lock.Release(ctx)` | Distributed lock with a TTL; `Release` deletes only a lock this holder still owns |
+| `ErrNotObtained` / `ErrLockNotHeld` | Lock sentinels for a held key and a lost lock |
